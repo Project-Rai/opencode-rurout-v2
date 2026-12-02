@@ -16,6 +16,15 @@ import {
   writeModelCache,
 } from "./cache.js";
 import { buildModels } from "./model-adapter.js";
+import {
+  IMAGE_TOOL_NAME,
+  imageModelIDs,
+  imageToolDescription,
+  imageToolInputSchema,
+  runImageTool,
+  type ImageToolDeps,
+  type ImageToolInput,
+} from "./image-tool.js";
 import { appendFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -231,6 +240,7 @@ const plugin = {
     async function publish(): Promise<void> {
       if (disposed) return;
       await ctx.provider.reload().catch(() => undefined);
+      await refreshImageTool();
     }
 
     // OpenCode disables the whole plugin if a transform callback throws, so
@@ -280,123 +290,42 @@ const plugin = {
       });
     }
 
-    if (ctx.tool?.transform) {
+    // Image tool: its description and model enum list the image models of the
+    // active key, so it is re-registered whenever that set changes.
+    let toolModels: string[] = [];
+    const directory = (ctx as AnyRecord).location?.directory as string | undefined;
+    const imageDeps: ImageToolDeps | undefined = directory
+      ? { directory, getKey: () => getActiveKey(ctx), getBaseURL: () => baseURL, getModels: () => toolModels }
+      : undefined;
+    const tools = (ctx as AnyRecord).tool as AnyRecord | undefined;
+    if (imageDeps && tools?.transform) {
       try {
-        await ctx.tool.transform((editor: any) => {
+        await tools.transform((editor: any) => {
           try {
-            addImageTool(editor);
+            editor.add({
+              name: IMAGE_TOOL_NAME,
+              description: imageToolDescription(toolModels),
+              input: imageToolInputSchema(toolModels),
+              // Writes into the project: hidden wherever the agent may not edit.
+              options: { permission: "edit" },
+              execute: (input: ImageToolInput, context: { signal?: AbortSignal }) =>
+                runImageTool(imageDeps, input, context?.signal),
+            });
           } catch {
             trace("tool transform failed");
           }
         });
       } catch {
-        trace("failed to register generate_image tool");
+        trace(`failed to register ${IMAGE_TOOL_NAME} tool`);
       }
     }
 
-    function addImageTool(editor: any): void {
-      editor.add({
-        name: "generate_image",
-        description: "Generate or edit an image using RuRout/Sub2API gateway (supports GPT-Image, Gemini Imagen, DALL-E, etc.) and save it locally.",
-        input: {
-          type: "object",
-          properties: {
-            prompt: {
-              type: "string",
-              description: "Text description of the image to generate.",
-            },
-            model: {
-              type: "string",
-              description: "Image generation model to use. Defaults to 'gpt-image-2'. Options: 'gpt-image-2', 'gpt-image-2.5-flare', 'gpt-image-1', 'gemini-3-pro-image', 'dall-e-3'.",
-            },
-            size: {
-              type: "string",
-              description: "Image size, e.g. '1024x1024', '1536x1024', '1024x1536'. Defaults to '1024x1024'.",
-            },
-            quality: {
-              type: "string",
-              description: "Image quality: 'standard', 'hd', 'high', 'auto'. Defaults to 'auto'.",
-            },
-            output_path: {
-              type: "string",
-              description: "Relative or absolute file path to save the generated image (e.g. 'generated_image.png').",
-            },
-          },
-          required: ["prompt"],
-          additionalProperties: false,
-        },
-        async execute(inputArgs: any) {
-          const activeKey = await getActiveKey(ctx);
-          if (!activeKey) {
-            return {
-              content: "Error: No active RuRout API key configured. Connect RuRout first with /connect.",
-            };
-          }
-          const model = inputArgs.model || "gpt-image-2";
-          const size = inputArgs.size || "1024x1024";
-          const quality = inputArgs.quality || "auto";
-          const prompt = inputArgs.prompt;
-          const outputPath = inputArgs.output_path || `image_${Date.now()}.png`;
-
-          const endpoint = baseURL.endsWith("/v1")
-            ? `${baseURL}/images/generations`
-            : `${baseURL}/v1/images/generations`;
-          const res = await fetch(endpoint, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${activeKey}`,
-            },
-            body: JSON.stringify({
-              model,
-              prompt,
-              size,
-              quality,
-              response_format: "b64_json",
-            }),
-          });
-
-          if (!res.ok) {
-            const errText = await res.text();
-            return {
-              content: `Image generation failed (${res.status}): ${errText}`,
-            };
-          }
-
-          const data = (await res.json()) as any;
-          const imgItem = data?.data?.[0];
-          if (!imgItem) {
-            return {
-              content: `Image generation succeeded but no image data returned: ${JSON.stringify(data)}`,
-            };
-          }
-
-          if (imgItem.b64_json) {
-            const buffer = Buffer.from(imgItem.b64_json, "base64");
-            await writeFile(outputPath, buffer);
-            return {
-              content: `Image successfully generated and saved to ${outputPath} (Model: ${model}, Size: ${size})`,
-            };
-          } else if (imgItem.url) {
-            // Fetch image from URL and save locally
-            const imgRes = await fetch(imgItem.url);
-            if (imgRes.ok) {
-              const arrBuf = await imgRes.arrayBuffer();
-              await writeFile(outputPath, Buffer.from(arrBuf));
-              return {
-                content: `Image successfully generated from ${imgItem.url} and saved to ${outputPath} (Model: ${model}, Size: ${size})`,
-              };
-            }
-            return {
-              content: `Image successfully generated. URL: ${imgItem.url} (Failed to download locally: ${imgRes.statusText})`,
-            };
-          }
-
-          return {
-            content: `Image generation response received: ${JSON.stringify(imgItem)}`,
-          };
-        },
-      });
+    async function refreshImageTool(): Promise<void> {
+      const next = imageModelIDs(source.models);
+      if (next.length === toolModels.length && next.every((id, i) => id === toolModels[i])) return;
+      toolModels = next;
+      if (!imageDeps || disposed || typeof tools?.reload !== "function") return;
+      await tools.reload().catch(() => trace(`${IMAGE_TOOL_NAME} reload failed`));
     }
 
     await purgeLegacyFileCache();
