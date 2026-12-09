@@ -1,4 +1,4 @@
-import { PROVIDER_ID } from "./constants.js";
+import { PROVIDER_ID, PROVIDER_NAME } from "./constants.js";
 import type { GatewayModel } from "./discovery.js";
 import { displayName, effortSuffix, familyOf, isImage, isReasoning, lookup, supportsVision } from "./fallback.js";
 
@@ -58,7 +58,7 @@ export function toModel(entry: GatewayModel) {
     id,
     modelID: id,
     providerID: PROVIDER_ID,
-    name: suppliedName ?? (fallbackName.startsWith("RuRout") ? fallbackName : `RuRout ${fallbackName}`),
+    name: suppliedName ?? (fallbackName.startsWith(PROVIDER_NAME) ? fallbackName : `${PROVIDER_NAME} ${fallbackName}`),
     family: familyOf(id),
     capabilities: {
       tools: typeof entry.supports_tools === "boolean" ? entry.supports_tools : !image && text,
