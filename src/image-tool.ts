@@ -1,4 +1,3 @@
-import { PROVIDER_NAME, PROVIDER_ID } from "./constants.js";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 
@@ -65,10 +64,10 @@ export function imageModelIDs(models: readonly { id?: unknown; capabilities?: { 
 
 export function imageToolDescription(models: readonly string[]): string {
   const available = models.length > 0
-    ? `Image models available to the active ${PROVIDER_NAME} key: ${models.join(", ")}.`
-    : `No image models are available yet: connect a ${PROVIDER_NAME} key that allows image models (/connect).`;
+    ? `Image models available to the active RuRout key: ${models.join(", ")}.`
+    : "No image models are available yet: connect a RuRout key that allows image models (/connect).";
   return [
-    `Generate a new image, or edit existing project images, with a ${PROVIDER_NAME} image model, and save the result as a file in the project.`,
+    "Generate a new image, or edit existing project images, with a RuRout image model, and save the result as a file in the project.",
     "To edit or combine images, pass their paths in `images`; without `images` a new image is generated from the prompt.",
     "The saved image is returned to you so you can check it.",
     available,
@@ -95,7 +94,7 @@ export function imageToolInputSchema(models: readonly string[]) {
       quality: { type: "string", description: "Image quality, e.g. low, medium, high or auto for GPT image models." },
       output_path: {
         type: "string",
-        description: `Where to save the image, relative to the project. Defaults to ${PROVIDER_ID}-image-<timestamp> in the project root. The extension follows the format the model returned.`,
+        description: "Where to save the image, relative to the project. Defaults to rurout-image-<timestamp> in the project root. The extension follows the format the model returned.",
       },
     },
     required: ["prompt", "model"],
@@ -158,7 +157,7 @@ function gatewayError(status: number, body: string): string {
   } catch {
     // Not JSON: keep the raw (trimmed) body.
   }
-  return `${PROVIDER_NAME} rejected the image request (HTTP ${status})${message ? `: ${message.slice(0, 500)}` : "."}`;
+  return `RuRout rejected the image request (HTTP ${status})${message ? `: ${message.slice(0, 500)}` : "."}`;
 }
 
 async function imageBytes(item: Record<string, unknown>, signal: AbortSignal): Promise<Uint8Array> {
@@ -187,13 +186,13 @@ export async function runImageTool(
   const model = typeof input?.model === "string" ? input.model.trim() : "";
   const models = deps.getModels();
   if (models.length === 0) {
-    return fail(`No image models are available for the active ${PROVIDER_NAME} key. Connect a key that allows image models with /connect.`);
+    return fail("No image models are available for the active RuRout key. Connect a key that allows image models with /connect.");
   }
   if (!models.includes(model)) {
     return fail(`Unknown image model "${model}". Use one of: ${models.join(", ")}.`);
   }
   const key = await deps.getKey();
-  if (!key) return fail(`No active ${PROVIDER_NAME} API key. Connect ${PROVIDER_NAME} first with /connect.`);
+  if (!key) return fail("No active RuRout API key. Connect RuRout first with /connect.");
 
   const root = deps.directory;
   let sources: { path: string; name: string; mime: string; data: Uint8Array<ArrayBuffer> }[];
@@ -214,7 +213,7 @@ export async function runImageTool(
       sources.push({ path, name: basename(absolute), mime, data });
     }
     const now = (deps.now ?? Date.now)();
-    target = await insideProject(root, input.output_path?.trim() || `${PROVIDER_ID}-image-${now}`);
+    target = await insideProject(root, input.output_path?.trim() || `rurout-image-${now}`);
     await checkRealPath(root, target);
   } catch (err) {
     if (err instanceof ToolInputError) return fail(err.message);
@@ -264,10 +263,10 @@ export async function runImageTool(
     try {
       parsed = JSON.parse(text) as { data?: unknown };
     } catch {
-      return fail(`${PROVIDER_NAME} returned a response that is not JSON.`);
+      return fail("RuRout returned a response that is not JSON.");
     }
     const item = Array.isArray(parsed.data) ? parsed.data[0] : undefined;
-    if (!item || typeof item !== "object") return fail(`${PROVIDER_NAME} returned no image for this request.`);
+    if (!item || typeof item !== "object") return fail("RuRout returned no image for this request.");
     bytes = await imageBytes(item as Record<string, unknown>, requestSignal);
   } catch (err) {
     if (timeout.aborted) return fail(`The image request did not finish in ${IMAGE_REQUEST_TIMEOUT_MS / 60_000} minutes.`);
@@ -276,7 +275,7 @@ export async function runImageTool(
   }
 
   const mime = sniffImageMime(bytes);
-  if (!mime) return fail(`${PROVIDER_NAME} returned data that is not a PNG, JPEG, WebP or GIF image.`);
+  if (!mime) return fail("RuRout returned data that is not a PNG, JPEG, WebP or GIF image.");
   const ext = OUTPUT_EXT[mime]!;
   const current = extname(target);
   if (current.toLowerCase() !== ext && !(ext === ".jpg" && current.toLowerCase() === ".jpeg")) {
