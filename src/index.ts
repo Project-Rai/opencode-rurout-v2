@@ -1,7 +1,5 @@
 import type { Plugin } from "@opencode/plugin";
 import {
-  API_KEY_ENV,
-  BASE_URL_ENV,
   DEFAULT_BASE_URLS,
   PROVIDER_ID,
   PROVIDER_NAME,
@@ -31,18 +29,18 @@ import { appendFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-interface GatewayOptions {
+interface RuroutOptions {
   baseURL?: string;
 }
 
 type AnyRecord = Record<string, any>;
 
 /**
- * An explicit address (plugin option or the configured environment variable) is used as-is, with
+ * An explicit address (plugin option or RUROUT_BASE_URL) is used as-is, with
  * no failover. Without one, the default domains are tried in order.
  */
-function baseURLsFrom(opts: GatewayOptions): string[] {
-  const explicit = opts.baseURL ?? process.env[BASE_URL_ENV];
+function baseURLsFrom(opts: RuroutOptions): string[] {
+  const explicit = opts.baseURL ?? process.env.RUROUT_BASE_URL;
   if (explicit) return [explicit.replace(/\/$/, "")];
   return DEFAULT_BASE_URLS;
 }
@@ -66,7 +64,7 @@ function normalizeKey(value: string | undefined): string {
 }
 
 function envKey(name?: string): string {
-  return (name ? normalizeKey(process.env[name]) : "") || normalizeKey(process.env[API_KEY_ENV]);
+  return (name ? normalizeKey(process.env[name]) : "") || normalizeKey(process.env.RUROUT_API_KEY);
 }
 
 /**
@@ -126,7 +124,7 @@ const SDK_WAIT_MS = 30_000;
 // before letting OpenCode finish booting; the sync keeps running after that.
 const STARTUP_WAIT_MS = 8_000;
 const PER_KEY_CACHE_LIMIT = 20;
-const TRACE_PATH = join(tmpdir(), `${PROVIDER_ID}-sync.log`);
+const TRACE_PATH = join(tmpdir(), "rurout-sync.log");
 const TRACE_MAX_BYTES = 200_000;
 
 // Append-only debug trace (no key material, key hashes or remote error text). Proves which sync
@@ -195,9 +193,9 @@ function sameConnection(a: AnyRecord | undefined, b: AnyRecord | undefined): boo
 }
 
 const plugin = {
-  id: PROVIDER_ID,
+  id: "rurout",
   setup: async (ctx: Plugin.Context) => {
-    const opts = ((ctx as AnyRecord).options ?? {}) as GatewayOptions;
+    const opts = ((ctx as AnyRecord).options ?? {}) as RuroutOptions;
     const baseURLs = baseURLsFrom(opts);
     const cacheScope = JSON.stringify(baseURLs);
     // Switches to whichever address answered the last discovery, so chat and
