@@ -471,3 +471,104 @@ test("unloading stops the probe timer and cancels a probe in flight", async () =
   await probing;
   assert.equal(h.snapshots.length, published);
 });
+
+// --- key without balance (production 28.12.2026: 120k requests a day) ---
+
+const POLL = 5_000;
+const HOURLY = 3_600_000;
+const MINUTE = 60_000;
+
+// Controls Date.now and runs polls; restored by the returned cleanup.
+function clock() {
+  const real = Date.now;
+  let now = real();
+  Date.now = () => now;
+  return {
+    advance: (ms) => { now += ms; },
+    restore: () => { Date.now = real; },
+  };
+}
+
+// The worker is idle once a poll's (awaited by nobody) queue has drained.
+async function poll() {
+  timers.get(POLL)();
+  for (let i = 0; i < 50; i++) await tick();
+}
+
+test("a key without balance is rechecked rarely and recovers after a top-up", async () => {
+  const time = clock();
+  try {
+    const h = harness("no-balance-key", null);
+    const hosts = { [COM]: 402, [RU]: "up", [ONLINE]: "up" };
+    const calls = gateway(hosts);
+    cleanup = await plugin.setup(h.ctx);
+    await until(() => calls.length === 1);
+    for (let i = 0; i < 11; i++) {
+      time.advance(POLL);
+      await poll();
+      await timers.get(PROBE_MS)();
+    }
+    assert.deepEqual(calls, [COM], "neither polls nor domain probes ask again within a minute");
+
+    time.advance(POLL);
+    await poll();
+    assert.equal(calls.length, 2);
+    time.advance(MINUTE);
+    await poll();
+    assert.equal(calls.length, 2, "the second pause is longer");
+    time.advance(MINUTE);
+    await poll();
+    assert.equal(calls.length, 3);
+    for (let i = 0; i < 6; i++) {
+      time.advance(15 * MINUTE);
+      await poll();
+    }
+    assert.equal(calls.length, 9, "the pause never exceeds 15 minutes");
+
+    hosts[COM] = "up";
+    time.advance(15 * MINUTE);
+    await poll();
+    await until(() => h.current().models[0]?.id === "m");
+    const before = calls.length;
+    await until(() => { void timers.get(PROBE_MS)(); return calls.length > before; });
+  } finally {
+    time.restore();
+  }
+});
+
+test("running out of balance keeps the models and an account event rechecks at once", async () => {
+  const h = harness("spent-key", null);
+  const hosts = { [COM]: "up", [RU]: "up", [ONLINE]: "up" };
+  const calls = gateway(hosts);
+  cleanup = await plugin.setup(h.ctx);
+  await until(() => h.current().models[0]?.id === "m");
+  hosts[COM] = 402;
+  timers.get(HOURLY)();
+  await until(() => calls.length === 2);
+  await poll();
+  await poll();
+  assert.equal(calls.length, 2);
+  assert.equal(h.current().models[0].id, "m");
+  h.emit();
+  await until(() => calls.length === 3);
+});
+
+test("switching from a key without balance syncs the new key at once", async () => {
+  const h = harness("empty-key", null);
+  const hosts = { [COM]: 402, [RU]: "up", [ONLINE]: "up" };
+  gateway(hosts);
+  cleanup = await plugin.setup(h.ctx);
+  await poll();
+  hosts[COM] = "up";
+  h.key("paid-key");
+  await poll();
+  await until(() => h.current().models[0]?.id === "m");
+  assert.equal(h.current().provider.settings.apiKey, "paid-key");
+});
+
+test("the address that reported the empty balance is used for requests", async () => {
+  const h = harness("no-balance-ru-key", null);
+  gateway({ [COM]: "down", [RU]: 402, [ONLINE]: "up" });
+  cleanup = await plugin.setup(h.ctx);
+  await until(() => publishedBase(h) === `https://${RU}/v1`);
+});
