@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { DEFAULT_BASE_URLS } from "../dist/constants.js";
-import { fetchGatewayModelsFrom } from "../dist/discovery.js";
+import { BalanceError, fetchGatewayModelsFrom } from "../dist/discovery.js";
 
 const COM = "https://rurout.com/v1";
 const RU = "https://rurout.ru/v1";
@@ -64,6 +64,17 @@ test("a rejected key is reported, not masked by failover", async () => {
   });
   await assert.rejects(fetchGatewayModelsFrom([RU, ONLINE], "k"), /rejected the API key/);
   assert.deepEqual(calls, [`${RU}/models`]);
+});
+
+test("an exhausted balance is reported after one request, without retries or other addresses", async () => {
+  const calls = mockFetch({
+    "https://rurout.com": unreachable,
+    "https://rurout.ru": () => new Response("{}", { status: 402 }),
+    "https://rurout.online": ok(["c"]),
+  });
+  await assert.rejects(fetchGatewayModelsFrom(DEFAULT_BASE_URLS, "k"), (err) =>
+    err instanceof BalanceError && err.baseURL === RU);
+  assert.deepEqual(calls, [`${COM}/models`, `${RU}/models`]);
 });
 
 test("aborts propagate without trying other addresses", async () => {

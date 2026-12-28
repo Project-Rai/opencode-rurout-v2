@@ -49,6 +49,9 @@ export async function fetchGatewayModels(
     if (response.status === 401 || response.status === 403) {
       throw new Error(`${AUTH_ERROR_PREFIX} (invalid or disabled)`);
     }
+    // The gateway answered: the key is valid but out of money. Retrying or
+    // asking another address of the same gateway cannot change that.
+    if (response.status === 402) throw new BalanceError(baseURL);
     if (!response.ok) {
       lastError = `${response.status} ${response.statusText}`;
       await sleep(300 * (attempt + 1));
@@ -62,6 +65,14 @@ export async function fetchGatewayModels(
   throw new Error(`gateway discovery failed at ${url}: ${lastError}`);
 }
 
+/** The gateway at `baseURL` refused the key for lack of balance or key limit. */
+export class BalanceError extends Error {
+  constructor(readonly baseURL: string) {
+    super("RuRout balance or key spending limit is exhausted");
+    this.name = "BalanceError";
+  }
+}
+
 export function isAuthError(err: unknown): boolean {
   return err instanceof Error && err.message.startsWith(AUTH_ERROR_PREFIX);
 }
@@ -69,8 +80,8 @@ export function isAuthError(err: unknown): boolean {
 /**
  * Discovers models from the first reachable gateway address. Candidates are
  * tried in order; only an unreachable address (network error / non-OK
- * status) moves on to the next one. A rejected key or an abort means the
- * gateway answered, so it is surfaced immediately instead of masked.
+ * status) moves on to the next one. A rejected key, an exhausted balance or an
+ * abort is surfaced immediately instead of masked.
  */
 export async function fetchGatewayModelsFrom(
   baseURLs: string[],
@@ -87,7 +98,7 @@ export async function fetchGatewayModelsFrom(
       const models = await fetchGatewayModels(baseURL, apiKey, last ? 3 : 1, signal);
       return { baseURL, models };
     } catch (err) {
-      if (isAuthError(err) || (err instanceof Error && err.name === "AbortError")) throw err;
+      if (isAuthError(err) || err instanceof BalanceError || (err instanceof Error && err.name === "AbortError")) throw err;
       lastError = err;
     }
   }

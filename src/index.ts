@@ -7,7 +7,7 @@ import {
   DOMAIN_PROBE_INTERVAL_MS,
 } from "./constants.js";
 import { createDomainMonitor } from "./failover.js";
-import { fetchGatewayModelsFrom, isAuthError, type GatewayModel } from "./discovery.js";
+import { BalanceError, fetchGatewayModelsFrom, isAuthError, type GatewayModel } from "./discovery.js";
 import {
   keyFingerprint,
   purgeLegacyFileCache,
@@ -119,6 +119,10 @@ async function getActiveKey(ctx: Plugin.Context): Promise<string> {
 
 const POLL_MS = 5_000;
 const HOURLY_MS = 60 * 60 * 1000;
+// A key without balance is checked again after a minute, then twice as rarely
+// up to 15 minutes. Account events and a restart check at once.
+const BALANCE_RECHECK_MIN_MS = 60_000;
+const BALANCE_RECHECK_MAX_MS = 15 * 60_000;
 const SDK_WAIT_MS = 30_000;
 // Startup without any cached list for the key waits this long for the gateway
 // before letting OpenCode finish booting; the sync keeps running after that.
@@ -336,6 +340,8 @@ const plugin = {
     // A failed refresh of an already-synced key must remain due: otherwise
     // the 5s poll's fast-path would postpone retries until the next hour.
     let refreshNeeded = false;
+    // Set while the active key has no balance: polls stay quiet until `at`.
+    let balanceHold: { key: string; delay: number; at: number } | null = null;
     // Coalescing single-flight: at most one sync runs, at most one waits.
     // Burst triggers merge into the waiting slot instead of piling full
     // fetches behind each other (a slow gateway + 5s poll used to grow an
@@ -357,7 +363,9 @@ const plugin = {
       const startedAt = Date.now();
       const { key, connection } = await getActive(ctx);
       if (disposed) return;
-      if (!force && !refreshNeeded && key === syncedKey) {
+      if (balanceHold && balanceHold.key !== key) balanceHold = null;
+      const recheckDue = balanceHold !== null && Date.now() >= balanceHold.at;
+      if (!force && !refreshNeeded && !recheckDue && key === syncedKey) {
         trace(`sync reason=${reason} noop already-synced`);
         return;
       }
@@ -409,11 +417,30 @@ const plugin = {
           await publish();
           syncedKey = key;
           refreshNeeded = false;
+          balanceHold = null;
+          return;
+        }
+        if (err instanceof BalanceError) {
+          // The key is valid: keep its last-known models, so requests work
+          // right after a top-up and until then show the gateway's reason.
+          const delay = balanceHold
+            ? Math.min(balanceHold.delay * 2, BALANCE_RECHECK_MAX_MS)
+            : BALANCE_RECHECK_MIN_MS;
+          balanceHold = { key, delay, at: Date.now() + delay };
+          syncedKey = key;
+          refreshNeeded = false;
+          trace(`sync reason=${reason} no-balance recheck-ms=${delay}`);
+          if (err.baseURL !== baseURL) {
+            baseURL = err.baseURL;
+            applySource(key, current.connection, source.models);
+            await publish();
+          }
           return;
         }
         // Transient network failure: keep whatever the instant step wrote
         // (cached or empty) and retry on the next trigger.
         refreshNeeded = true;
+        balanceHold = null;
         trace(`sync reason=${reason} fetch-failed`);
         return;
       } finally {
@@ -443,6 +470,7 @@ const plugin = {
       await publish();
       syncedKey = key;
       refreshNeeded = false;
+      balanceHold = null;
       trace(`sync reason=${reason} done n=${models.length} ms=${Date.now() - startedAt}`);
       await purgeLegacyFileCache();
     }
@@ -457,7 +485,9 @@ const plugin = {
             baseURLs,
             getBase: () => baseURL,
             getKey: () => getActiveKey(ctx),
-            busy: () => worker !== null,
+            // Without balance every address answers 402; the recheck above
+            // also finds a reachable one, so probing would only add load.
+            busy: () => worker !== null || balanceHold !== null,
             trace,
             setBase: async (next) => {
               baseURL = next;
